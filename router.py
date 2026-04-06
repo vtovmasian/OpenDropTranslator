@@ -214,6 +214,7 @@ def compact_routes(routes: list[tuple[Op, Op, Route]], ops: list[Op], tick: int)
 
                     parent.module.used_ports[route.src][parent.end_time] = Port.UNUSED
                     child.module.used_ports[route.dst][child.start_time] = Port.UNUSED
+                    active_ops.append(child)
                     active_mods.append(child.module)
                     if not parent_ports and not child_ports:
                         print(f"No available ports for rerouting from {parent.id} to {child.id}. Cannot resolve IRV.")
