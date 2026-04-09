@@ -52,6 +52,7 @@ class Op:  # OPERATION IN SCHEDULE
         self.start_time += ticks
         self.end_time += ticks
 
+
     def critical_path_length(self) -> int:
         """Calculate the length of the critical path from this operation to the end."""
         if not self.children:

@@ -34,7 +34,7 @@ class Route:
     
     def stall(self, tick: int) -> None:
         """Insert a stall at the given tick"""
-        if (tick == 0):
+        if (tick <= 0):
             self.path.insert(0, self.src)
         else:
             self.path.insert(tick, self.path[tick-1])
@@ -85,9 +85,6 @@ class Route:
                             board[x][y] = "H"
                         elif mod.type == Type.DETECT:
                             board[x][y] = "D"
-
-                        if Position(x, y) in mod.ports:
-                            board[x][y] = "P"
     
         # take transpose of board
         board_t = list(zip(*board))

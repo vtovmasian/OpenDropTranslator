@@ -32,5 +32,7 @@ def left_edge_bind_modules(
                         removes.add(op_list[i])
                 for op in removes:
                     op_list.remove(op)
-                module.reset_ports()
 
+    for op in scheduled_ops:
+        if not op.bound:
+            raise Exception(f"Operation {op} of type {op.type} could not be bound to a module.")

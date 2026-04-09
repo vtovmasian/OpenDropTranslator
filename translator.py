@@ -14,7 +14,7 @@ parser = argparse.ArgumentParser(
 parser.add_argument(
     "--input",
     type=str,
-    default="example_protocols/baseline_34_256.result",
+    default="paper_graphs/whisk_1_1_1/87_256.result",
     help="Path to input dot file representing the operation graph.",
 )
 parser.add_argument(
@@ -45,7 +45,7 @@ parser.add_argument(
     "--mixers", type=int, default=1, help="Max number of mixing modules to use."
 )
 parser.add_argument(
-    "--storages", type=int, default=3, help="Max number of storage units to use."
+    "--storages", type=int, default=100, help="Max number of storage units to use."
 )
 parser.add_argument(
     "--inputs", type=int, default=2, help="Number of input modules available."
@@ -85,9 +85,7 @@ AVAILABLE_MODULES: dict[Type, int] = {
 }
 scheduled_ops = schedule(load_graph(args.input), AVAILABLE_MODULES, max_droplets)
 
-for op in scheduled_ops:
-    print(op)
-
+'''
 ## make graphviz visualization of scheduled operations
 paper_figure_file = "baseline_57_256_scheduled.dot"
 file = open(paper_figure_file, "w")
@@ -108,7 +106,7 @@ for op in scheduled_ops:
             file.write(f"    {id(op)} -> {id(child)};\n")
 file.write("}\n")
 file.close()
-
+'''
 placer(scheduled_ops, modules_list, list(AVAILABLE_MODULES.keys()))
 
 routes = router(scheduled_ops, modules_list)

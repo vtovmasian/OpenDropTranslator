@@ -1,10 +1,8 @@
 from dataclasses import dataclass, field
 
-from enum import Enum
 import json
 
 from api.util import Position, Type, path_find, get_frames
-
 
 @dataclass
 class Holder:  # STORAGE CAPACITY FOR MODULE
@@ -24,12 +22,6 @@ class Holder:  # STORAGE CAPACITY FOR MODULE
     def retrieve(self) -> None:
         """Retrieve a droplet if there are any stored."""
         self.stored_droplets -= 1
-
-
-class Port(Enum):
-    UNUSED = 0
-    ENTRANCE = 1
-    EXIT = 2
 
 
 @dataclass(eq=True)
@@ -54,6 +46,8 @@ class Module:
     type: Type
     ports: list[Position]
     storage: Holder
+    entrances: set[Position] = field(default_factory=set[Position])
+    exits: set[Position] = field(default_factory=set[Position])
     end_time: int = 0
     width: int = 3
     height: int = 3
@@ -64,8 +58,9 @@ class Module:
     load_animation: str = "load_animation.json"
     exec_animation: str = "exec_animation.json"
     stop_animation: str = "stop_animation.json"
-    used_ports: dict[Position, list[Port]] = field(default_factory=dict[Position, list[Port]])
-
+    used_entrances: dict[int, set[Position]] = field(default_factory=dict[int, set[Position]])
+    used_exits: dict[int, set[Position]] = field(default_factory=dict[int, set[Position]])
+    
     def available(self, tick: int) -> bool:
         """Check if the module is free at the given tick."""
         return self.end_time <= tick
@@ -103,18 +98,6 @@ class Module:
                 if not self.is_internal(Position(x, y)):
                     padding_cells.add(Position(x, y))
         return padding_cells
-
-    def get_unused_ports(self, tick: int) -> list[Position]:
-        """Get a list of unused ports for the module at the given tick."""
-        return [p for p in self.ports if self.used_ports[p][tick] == Port.UNUSED]
-
-    def reset_ports(self) -> None:
-        """Reset all ports to unused."""
-        # Size arrays with generous buffer to account for delays during protocol conversion
-        # Operations can be delayed significantly if droplets arrive at different times
-        array_size = max(self.end_time + 50, 400)  # At least 200 to handle delays
-        for port in self.ports:
-            self.used_ports[port] = [Port.UNUSED] * array_size
 
     def __repr__(self) -> str:
         return f"Module: {self.id}, Type: {self.type}"
@@ -165,17 +148,6 @@ class Module:
             modules_by_type[mod.type].append(mod)
         return modules_by_type
     
-    @staticmethod
-    def get_nearest_ports(parent: "Module", child: "Module", tick1: int, tick2: int) -> tuple[Position, Position]:
-        """Get the closest unused entrance/exit pairs for the given module."""
-        unused_parent_ports = parent.get_unused_ports(tick1)
-        unused_child_ports = child.get_unused_ports(tick2)
-
-        pairs = [(p1, p2) for p1 in unused_parent_ports for p2 in unused_child_ports]
-
-        return min(pairs, key=lambda pair: pair[0].manhattan_distance(pair[1]))
-
-
 @dataclass
 class StorageModule(Module):
     """Represents a storage operation."""
@@ -259,10 +231,14 @@ class MixModule(Module):
     stop_time: int = 3
     duration: int = load_time + exec_time + stop_time
 
+    num_outputs: dict[int, int] = field(default_factory=dict)  # Possible number of output droplets after mixing
+
     def __load_animation__(self, tick: int, start: int = 0, end: int = 0) -> set[Position]:
         # Droplets are at ports, need to be moved to center
-        used_ports = [port for port in self.ports if self.used_ports[port][start] == Port.ENTRANCE]
-        nearest_internal_positions = [self.get_nearest_internal_pos(port) for port in used_ports]
+        nearest_internal_positions = [
+            self.get_nearest_internal_pos(port)
+            for port in self.used_entrances.get(start, set())
+        ]
         return set(nearest_internal_positions)
 
     def __exec_animation__(self, tick: int, start: int = 0, end: int = 0) -> set[Position]:
@@ -299,9 +275,7 @@ class MixModule(Module):
         frame_idx = tick - self.load_time - self.exec_time
 
         # Look for EXIT ports at end time - the port marking shifts with operation delays
-        exits = [
-            port for port in self.ports if end < len(self.used_ports[port]) and self.used_ports[port][end] == Port.EXIT
-        ]
+        exits = self.used_exits.get(end, set())
 
         # If no external exits, droplets are likely being transferred internally
         # (all children on same module). Keep droplets in the module.
@@ -330,7 +304,7 @@ class MixModule(Module):
                     (route_right[frame_idx - 1] if frame_idx - 1 < len(route_right) else nearest_exit_right),
                 }
             else:
-                nearest_exit = exits[0]
+                nearest_exit = next(iter(exits))
 
                 nearest_droplet_pos = self.pos + Position(0, 0) if nearest_exit.manhattan_distance(self.pos + Position(0, 0)) < nearest_exit.manhattan_distance(self.pos + Position(2, 0)) else self.pos + Position(2, 0)
                 route = path_find(nearest_droplet_pos, nearest_exit, set())
@@ -353,21 +327,52 @@ def load_modules(filename: str) -> list[Module]:
     """Load module definitions from a JSON file."""
     modules_list: list[Module] = []
 
+    def split_ports(
+        module_type: Type,
+        pos: Position,
+        width: int,
+        height: int,
+        ports: list[Position],
+    ) -> tuple[set[Position], set[Position]]:
+        if module_type in (Type.INPUT_0, Type.INPUT_1):
+            return set(), set(ports)
+        if module_type in (Type.OUTPUT, Type.WASTE):
+            return set(ports), set()
+        if module_type == Type.MIX:
+            entrances = [port for port in ports if port.y < pos.y]
+            exits = [port for port in ports if port.y >= pos.y + height]
+            if entrances and exits:
+                return set(entrances), set(exits)
+        if module_type == Type.STORAGE:
+            return set(ports), set(ports)
+        return set(ports), set(ports)
+
     with open(filename, "r") as f:
         topology = json.load(f)
 
         for mod in topology["modules"]:
 
             type = Type(mod["type"])
+            pos = Position(*mod["pos"])
+            ports = [Position(*port) for port in mod["ports"]]
+            entrance_ports, exit_ports = split_ports(
+                type,
+                pos,
+                mod.get("width", 3),
+                mod.get("height", 3),
+                ports,
+            )
             module = None
             # If module is a reservoir type
             if type == Type.INPUT_0 or type == Type.INPUT_1:
                 module = InputModule(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 6)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 0),
@@ -378,11 +383,13 @@ def load_modules(filename: str) -> list[Module]:
                 module.storage.stored_droplets = module.storage.capacity
             elif type == Type.OUTPUT:
                 module = OutputModule(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 3)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 0),
@@ -392,11 +399,13 @@ def load_modules(filename: str) -> list[Module]:
                 )
             elif type == Type.WASTE:
                 module = WasteModule(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 6)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 0),
@@ -406,11 +415,13 @@ def load_modules(filename: str) -> list[Module]:
                 )
             elif type == Type.MIX:
                 module = MixModule(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 1)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 1),
@@ -420,11 +431,13 @@ def load_modules(filename: str) -> list[Module]:
                 )
             elif type == Type.STORAGE:
                 module = StorageModule(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 1)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 0),
@@ -434,11 +447,13 @@ def load_modules(filename: str) -> list[Module]:
                 )
             else:
                 module = Module(
-                    pos=Position(*mod["pos"]),
+                    pos=pos,
                     id=mod["id"],
                     type=Type(mod["type"]),
-                    ports=[Position(*port) for port in mod["ports"]],
+                    ports=ports,
                     storage=Holder(capacity=mod.get("storage", 1)),
+                    entrances=entrance_ports,
+                    exits=exit_ports,
                     width=mod.get("width", 3),
                     height=mod.get("height", 3),
                     pad=mod.get("pad", 0),

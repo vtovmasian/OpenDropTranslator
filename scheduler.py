@@ -27,9 +27,7 @@ def can_schedule(
     )
 
     # Check if op's required module is available
-    op_module_available = modules_busy.get(op.type, 0) < available_modules.get(
-        op.type, 0
-    )
+    op_module_available = modules_busy[op.type] < available_modules.get(op.type, 0)
 
     # Check if scheduling this op would exceed max droplets
     new_droplets = current_droplets + len(dispense_parents)
@@ -81,7 +79,7 @@ def list_scheduler(
             unfinished_ops.remove(op)
 
         # Sort candidates by critical path length (ascending)
-        candidate_ops.sort(key=lambda o: o.critical_path_length(), reverse=False)
+        candidate_ops.sort(key=lambda o: o.critical_path_length(), reverse=True)
 
         # Identify operations that can be scheduled at this tick
         scheduleable_ops = [
@@ -127,7 +125,7 @@ def list_scheduler(
             # Remove from candidate list
             candidate_ops.remove(op)
 
-            for parent in op.parents:
+            for parent in list(op.parents):
                 # If all children of parent are scheduled, add to candidate list
                 if isinstance(parent, InputOp):
                     current_droplets += 1
@@ -149,6 +147,7 @@ def list_scheduler(
                     parent.children.append(storage_op)
                     op.parents.remove(parent)
                     op.parents.append(storage_op)
+
                     scheduled_ops.append(storage_op)
                     ops.append(storage_op)
                     modules_busy[Type.STORAGE] += 1
@@ -163,8 +162,11 @@ def list_scheduler(
 
         tick += 1
 
+        if tick > 100000:
+            raise Exception("Scheduling took too long, likely a bug in the scheduler.")
+
     # offset negative start times to start at zero
-    start_offset = 0 - min(op.start_time for op in scheduled_ops)
+    start_offset = 0 - min([op.start_time for op in scheduled_ops])
 
     for op in scheduled_ops:
         op.start_time += start_offset

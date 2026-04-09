@@ -8,7 +8,7 @@
             "storage": 3,
             "width": 1,
             "height": 1,
-            "pad": 1,
+            "pad": 0,
             "load_animation": "animations/top_left_dispense.json",
             "exec_animation": "animations/top_left_dispense.json",
             "stop_animation": "animations/top_left_dispense.json"
@@ -21,7 +21,7 @@
             "storage": 3,
             "width": 1,
             "height": 1,
-            "pad": 1,
+            "pad": 0,
             "load_animation": "animations/top_right_dispense.json",
             "exec_animation": "animations/top_right_dispense.json",
             "stop_animation": "animations/top_right_dispense.json"
@@ -47,7 +47,7 @@
             "storage": 3,
             "width": 1,
             "height": 1,
-            "pad": 1,
+            "pad": 0,
             "load_animation": "animations/output.json",
             "exec_animation": "animations/output.json",
             "stop_animation": "animations/output.json"
@@ -99,7 +99,7 @@
             "storage": 6,
             "width": 1,
             "height": 1,
-            "pad": 1,
+            "pad": 0,
             "load_animation": "animations/bottom_left_out.json",
             "exec_animation": "animations/bottom_left_out.json",  
             "stop_animation": "animations/bottom_left_out.json"

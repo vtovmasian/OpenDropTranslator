@@ -1,63 +1,71 @@
 from api.util import Position, get_frames, path_find, pos_to_reservoir
 from api.op import Op
-from api.module import Module, Port, ReservoirModule
+from api.module import Module, ReservoirModule
 from api.route import Route
 
 irv = Position.irv
 
 
-def get_parent_occupied_cells(op: Op, occupied_cells: dict[Op, set[Position]]) -> set[Position]:
-    """Get occupied cells for all parent operations of the given operation."""
-    occupied = set[Position]()
-    for parent in op.parents:
-        parent_mod = parent.module
-        for x in range(
-            parent_mod.pos.x - parent_mod.pad,
-            parent_mod.pos.x + parent_mod.width + parent_mod.pad,
-        ):
-            for y in range(
-                parent_mod.pos.y - parent_mod.pad,
-                parent_mod.pos.y + parent_mod.height + parent_mod.pad,
-            ):
-                if parent in occupied_cells:
-                    occupied.update(occupied_cells[parent])
-                else:
-                    occupied.add(Position(x, y))
-    return occupied
+ROUTING_DIAGNOSTICS: dict[str, int | float] = {
+    "attempts": 0,
+    "path_failures": 0,
+    "exit_exhausted": 0,
+    "entrance_exhausted": 0,
+    "compaction_shifts": 0,
+    "compaction_delay_fallbacks": 0,
+    "no_go_cells_total": 0,
+    "no_go_samples": 0,
+}
 
 
-def get_no_go_cells(ops: list[Op], mods: list[Module]) -> dict[Op, set[Position]]:
-    """
-    Get all no-go cells on the board at a given tick for the provided operations and modules.
-    """
-    no_go_cells_by_op: dict[Op, set[Position]] = {}
-    for op in ops:
-        no_go_cells = set[Position]()
-        # Add all module occupied cells
-        for other_mod in mods:
-            for x in range(
-                other_mod.pos.x - other_mod.pad,
-                other_mod.pos.x + other_mod.width + other_mod.pad,
-            ):
-                for y in range(
-                    other_mod.pos.y - other_mod.pad,
-                    other_mod.pos.y + other_mod.height + other_mod.pad,
-                ):
-                    no_go_cells.add(Position(x, y))
-        own_mod = op.module
-        for x in range(own_mod.pos.x - own_mod.pad, own_mod.pos.x + own_mod.width + own_mod.pad):
-            for y in range(
-                own_mod.pos.y - own_mod.pad,
-                own_mod.pos.y + own_mod.height + own_mod.pad,
-            ):
-                pos = Position(x, y)
-                if not own_mod.is_internal(pos):
-                    no_go_cells.remove(pos)
+def _module_cells(mod: Module) -> set[Position]:
+    cells = set[Position]()
 
-        no_go_cells_by_op[op] = no_go_cells
+    for x in range(mod.pos.x, mod.pos.x + mod.width):
+        for y in range(mod.pos.y, mod.pos.y + mod.height):
+            cells.add(Position(x, y))
 
-    return no_go_cells_by_op
+    cells.update(mod.get_padding_cells())
+    return cells
 
+
+def _route_halo_cells(pos: Position) -> set[Position]:
+    """Return blocked cells around an active route cell using strict IRV exclusion."""
+    halo = {
+        pos,
+        Position(pos.x + 1, pos.y),
+        Position(pos.x - 1, pos.y),
+        Position(pos.x, pos.y + 1),
+        Position(pos.x, pos.y - 1),
+        Position(pos.x + 1, pos.y + 1),
+        Position(pos.x - 1, pos.y - 1),
+        Position(pos.x + 1, pos.y - 1),
+        Position(pos.x - 1, pos.y + 1),
+    }
+
+    return halo
+
+
+def get_no_go_cells(
+    ops: list[Op],
+    mods: list[Module],
+    routes: list[tuple[Op, Op, Route]] | None = None,
+    tick: int = 0,
+) -> dict[Op, set[Position]]:
+    """Get all no-go cells on the board at a given tick for the provided operations, modules, and routes."""
+
+    no_go_cells: dict[Op, set[Position]] = dict()
+    active_routes_input = routes or []
+    active_ops = [op for op in ops if op.start_time <= tick < op.end_time]
+    active_routes = [route for route in active_routes_input if route[2].start <= tick < route[2].end]
+
+    for module in mods:
+        module_cells = _module_cells(module)
+        for op in active_ops:
+            no_go_cells.setdefault(op, set()).update(module_cells)
+    
+    return no_go_cells
+    
 
 def get_routes(
     ops: list[Op], mods: list[Module], tick: int, routed_ops: set[Op], all_routes: list[tuple[Op, Op, Route]]
@@ -66,17 +74,8 @@ def get_routes(
 
     routes = list[tuple[Op, Op, Route]]()
 
-    # Identify operations active at the current tick
     active_ops = [op for op in ops if op.start_time <= tick < op.end_time and op not in routed_ops]
-    # print(f"Active operations at tick {tick}: {[op.id for op in active_ops]}")
-    active_mods = [op.module for op in active_ops]
-
-    occupied_cells: dict[Op, set[Position]] = get_no_go_cells(active_ops, active_mods)
-
-    # Print summary before routing
-    print(f"Tick {tick}: Attempting to route {len(active_ops)} active operations.")
-    for op in active_ops:
-        print(f"Op {op.id} on module {op.module} from {op.start_time} to {op.end_time}")
+    occupied_cells: dict[Op, set[Position]] = get_no_go_cells(active_ops, mods, all_routes, tick)
 
     # Find routes for each active operation
     for op in active_ops:
@@ -84,7 +83,6 @@ def get_routes(
 
         # If already routed, skip
         if op in routed_ops:
-            # print(f"Skipping routing for {op.id} as it has already been routed.")
             continue
 
         # Route from each parent to this operation
@@ -96,64 +94,70 @@ def get_routes(
                 # print(f"Skipping routing from {parent.id} to {op.id} as both are on the same module {mod.id}.")
                 continue
 
-            # check if bi-directional route already exists for this parent-child pair
-            existing_route = next((r for r in all_routes if (r[0] == op and r[1] == parent) or (r[0] == parent and r[1] == op)), None)
-            if existing_route is not None:
-                print(f"Skipping routing from {parent.id} to {op.id} as a route already exists between these operations.")
-                continue
-            src, dst = Module.get_nearest_ports(parent_mod, mod, parent.end_time, op.start_time)
-            # Remove src and dst from occupied cells to allow routing to/from these points
-            parent_mod.used_ports[src][parent.end_time] = Port.EXIT
-
             try:
-                route = Route(
-                    src,
-                    dst,
-                    path_find(
-                        src=src,
-                        dst=dst,
-                        no_go_cells=occupied_cells[op] - {src} - {dst},
-                        board_size=(16, 8),
-                    ),
-                )
+                ROUTING_DIAGNOSTICS["attempts"] += 1
+                no_go = occupied_cells.get(op, set())
+                ROUTING_DIAGNOSTICS["no_go_cells_total"] += len(no_go)
+                ROUTING_DIAGNOSTICS["no_go_samples"] += 1
+
+                route = get_best_route(parent, op, mods=mods, no_go_cells=no_go, board_size=(16, 8))
+
                 route.start = parent.end_time
                 route.end = route.start + len(route.path)
                 delay = route.end - op.start_time
 
                 if delay > 0:
-                    # print(f"Routing from {parent.id} to {op.id} requires a delay of {delay} ticks. Delaying child operation and all subsequent operations accordingly.")
                     for other_op in ops:
                         if other_op.start_time >= op.start_time:
-                            # print(f"Delaying operation {other_op.id} from {other_op.start_time}-{other_op.end_time} to {other_op.start_time + delay}-{other_op.end_time + delay}")
                             other_op.delay(delay, propagate=False)
                 elif delay < 0:
-                    print(
-                        f"Routing from {parent.id} to {op.id} is faster than the scheduled start time by {-delay} ticks. Inserting stalls in the route to delay it accordingly."
-                    )
                     for _ in range(0, -delay):
                         route.stall(0)
                 route.end = route.start + len(route.path)
                 routes.append((op, parent, route))
-                mod.used_ports[dst][route.end] = Port.ENTRANCE
 
+                parent.module.used_exits.setdefault(route.start, set()).add(route.src)
+                op.module.used_entrances.setdefault(route.end, set()).add(route.dst)
                 # print(f"Successfully routed from {parent.id} of type {parent.type} to {op.id} of type {op.type}")
                 routed_ops.add(op)
-            except RuntimeError as e:
+            except ValueError as e:
+                if "No available exits" in str(e):
+                    ROUTING_DIAGNOSTICS["exit_exhausted"] += 1
+                if "No available entrances" in str(e):
+                    ROUTING_DIAGNOSTICS["entrance_exhausted"] += 1
                 print(f"Failed to route from {parent.id} to {op.id}: {e}")
-                print(f"Parent module: {parent_mod} at {src}, Child module: {mod} at {dst}")
+                print(f"Parent module: {parent_mod}, Child module: {mod}")
+                raise e
+            except RuntimeError as e:
+                ROUTING_DIAGNOSTICS["path_failures"] += 1
+                print(f"Failed to route from {parent.id} to {op.id}: {e}")
+                print(f"Parent module: {parent_mod}, Child module: {mod}")
                 raise e
 
     return routes
 
 
-def all_cycle_IRV(route: Route, compact_route: Route, cycle: int) -> bool:
-    """Check for Interference Region Violation (IRV) at a specific cycle between two routes."""
-    r_pos = route.path[cycle]
-    cr_pos = compact_route.path[cycle]
-    r_pos_prev = route.path[cycle - 1] if cycle - 1 >= 0 else None
-    cr_pos_prev = compact_route.path[cycle - 1] if cycle - 1 >= 0 else None
-    r_pos_next = route.path[cycle + 1] if cycle + 1 < len(route.path) else None
-    cr_pos_next = compact_route.path[cycle + 1] if cycle + 1 < len(compact_route.path) else None
+def _route_pos_at_tick(route: Route, tick: int) -> Position | None:
+    idx = tick - route.start
+    if 0 <= idx < len(route.path):
+        return route.path[idx]
+    return None
+
+
+def all_tick_IRV(route: Route, compact_route: Route, tick: int) -> bool:
+    """Check IRV at a specific absolute tick between two routes."""
+    if route.end <= compact_route.start or route.start >= compact_route.end:
+        return False
+
+    r_pos = _route_pos_at_tick(route, tick)
+    cr_pos = _route_pos_at_tick(compact_route, tick)
+    if r_pos is None or cr_pos is None:
+        return False
+
+    r_pos_prev = _route_pos_at_tick(route, tick - 1)
+    cr_pos_prev = _route_pos_at_tick(compact_route, tick - 1)
+    r_pos_next = _route_pos_at_tick(route, tick + 1)
+    cr_pos_next = _route_pos_at_tick(compact_route, tick + 1)
 
     return (
         irv(r_pos, cr_pos_prev)
@@ -167,91 +171,39 @@ def all_cycle_IRV(route: Route, compact_route: Route, cycle: int) -> bool:
 
 
 def compact_routes(routes: list[tuple[Op, Op, Route]], ops: list[Op], tick: int) -> None:
-    """Parallelize sequential routes while respecting interference regions, adding stalls if necessary."""
+    """Resolve route conflicts using strict IRV checks by shifting start times."""
     compacted_routes = list[Route]()
-    attempted_ports = set[Position]()
-    active_ops = [op for op in ops if op.start_time <= tick < op.end_time]
-    active_mods = [op.module for op in active_ops]
-    for i, (child, parent, route) in enumerate(routes):
-        route_must_stall = False
-        MAX_STALLS = 128  # Prevent infinite loops, in worst case we may need to stall at every step
-        stalls = 0
-        cycle = 0
-        # print(f"Compacting route from {route.src} to {route.dst} with initial length {len(route.path)}")
-        # print_route(route)
-        attempted_ports.add(route.src)
-        attempted_ports.add(route.dst)
-        while cycle < len(route.path):
-            # Check for interference with other routes
-            other_route = None
-            rerouting = False
-            for other_route in compacted_routes:
-                # print(f"Checking interference with route from {other_route.src} to {other_route.dst}")
-                # print_route(other_route)
-                if route.end <= other_route.start or route.start >= other_route.end:
-                    # No temporal overlap, so no interference
-                    continue
 
-                if cycle < len(other_route.path) and all_cycle_IRV(route, other_route, cycle):
-                    route_must_stall = True
+    for child, _, route in routes:
+        max_shifts = 256
+        shifts = 0
+
+        while True:
+            conflict_found = False
+
+            for abs_tick in range(route.start, route.end):
+                for other_route in compacted_routes:
+                    if all_tick_IRV(route, other_route, abs_tick):
+                        route.start += 1
+                        route.end += 1
+                        shifts += 1
+                        ROUTING_DIAGNOSTICS["compaction_shifts"] += 1
+                        conflict_found = True
+                        break
+                if conflict_found:
                     break
-            if rerouting:
-                continue
-            if route_must_stall:
-                # Insert a stall by repeating the current position
-                route.stall(cycle - 2)
-                route_must_stall = False
-                stalls += 1
-                if stalls >= MAX_STALLS and other_route is not None:
-                    
-                    parent_ports = parent.module.get_unused_ports(parent.end_time)
-                    child_ports = child.module.get_unused_ports(child.start_time)
 
-                    src, dst = min([(p1, p2) for p1 in parent_ports for p2 in child_ports if p1 not in attempted_ports and p2 not in attempted_ports], key=lambda pair: pair[0].manhattan_distance(pair[1]))
-                    
-                    attempted_ports.add(src)
-                    attempted_ports.add(dst)
+            if not conflict_found:
+                break
 
-                    parent.module.used_ports[route.src][parent.end_time] = Port.UNUSED
-                    child.module.used_ports[route.dst][child.start_time] = Port.UNUSED
-                    active_ops.append(child)
-                    active_mods.append(child.module)
-                    if not parent_ports and not child_ports:
-                        print(f"No available ports for rerouting from {parent.id} to {child.id}. Cannot resolve IRV.")
-                        raise RuntimeError(f"No available ports for rerouting from {parent.id} to {child.id}. Cannot resolve IRV. Maximum stalls reached: {stalls} for route from {route.src} to {route.dst} vs route from {other_route.src} to {other_route.dst}")
-                    try:
-                        reroute = Route(
-                            src,
-                            dst,
-                            path_find(
-                                src=src,
-                                dst=dst,
-                                no_go_cells=get_no_go_cells(active_ops, active_mods)[child],
-                                board_size=(16, 8),
-                            ),
-                        )
-                        reroute.start = parent.end_time
-                        reroute.end = reroute.start + len(reroute.path)
-                        route = reroute
-                        routes[i] = (child, parent, route)
-                        cycle = 0  # Restart compaction for the new route
-                        stalls = 0
-                        delay = route.end - child.start_time
-                        if delay > 0:
-                            for other_op in ops:
-                                if other_op.start_time >= child.start_time:
-                                    other_op.delay(delay, propagate=False)
-                        elif delay < 0:
-                            for _ in range(0, -delay):
-                                route.stall(0)
-                        
-                        parent.module.used_ports[src][parent.end_time] = Port.EXIT
-                        child.module.used_ports[dst][child.start_time] = Port.ENTRANCE
-                    except RuntimeError as e:
-                        print(f"Failed to reroute from {parent.id} to {child.id}: {e}")
-                        raise e
-            else:
-                cycle += 1
+            if shifts >= max_shifts:
+                for op in ops:
+                    if op.start_time >= child.start_time:
+                        op.delay(1, propagate=False)
+                route.start += 1
+                route.end += 1
+                ROUTING_DIAGNOSTICS["compaction_delay_fallbacks"] += 1
+                shifts = 0
 
         compacted_routes.append(route)
 
@@ -275,8 +227,8 @@ def route(ops: list[Op], mods: list[Module]) -> list[tuple[Op, Op, Route]]:
         except RuntimeError as e:
             print(f"Error during route compaction at tick {tick}: {e}")
             print("Current routes:")
-            for r in results:
-                print(f"Route from {r[1].id} to {r[0].id} starting at {r[2].start} with path length {len(r[2].path)}")
+            for r in ops_and_routes:
+                print(f"Route from {r[1].id} to {r[0].id} with path {[str(p) for p in r[2].path]}")
             raise e
 
         results.extend(ops_and_routes)
@@ -288,6 +240,10 @@ def route(ops: list[Op], mods: list[Module]) -> list[tuple[Op, Op, Route]]:
             if op.end_time <= tick:
                 ops_sorted.remove(op)
 
+    if ROUTING_DIAGNOSTICS["no_go_samples"] > 0:
+        avg_no_go = ROUTING_DIAGNOSTICS["no_go_cells_total"] / ROUTING_DIAGNOSTICS["no_go_samples"]
+    else:
+        avg_no_go = 0.0
     return results
 
 
@@ -303,7 +259,7 @@ def convert_to_protocol(ops: list[Op], mods: list[Module], routes: list[tuple[Op
     while i <= max_tick:
         # For each tick, determine which operations are active and which routes are active
         active_ops = [op for op in ops if op.start_time <= i < op.end_time]
-        active_routes = [route for route in routes if route[1].end_time <= i < route[1].end_time + len(route[2].path)]
+        active_routes = [route for route in routes if route[2].start <= i < route[2].end]
 
         # print(f"Tick {i}")
         # print(f"Active operations: {[op.id for op in active_ops]}")
@@ -313,12 +269,12 @@ def convert_to_protocol(ops: list[Op], mods: list[Module], routes: list[tuple[Op
         active_ops = [op for op in ops if op.start_time <= i < op.end_time]
 
         for child, parent, route in active_routes:
-            droplet_arrival = parent.end_time + len(route.path)
+            droplet_arrival = route.end
             delta_t = child.start_time - droplet_arrival
             if delta_t > 0:
                 for _ in range(0, delta_t):
                     route.stall(0)
-                child.module.used_ports[route.dst][child.start_time] = Port.ENTRANCE
+                child.module.used_entrances.setdefault(child.start_time, set()).add(route.dst)
 
         for active_op in active_ops:
             # Convert active operations to protocol frames
@@ -327,7 +283,7 @@ def convert_to_protocol(ops: list[Op], mods: list[Module], routes: list[tuple[Op
 
         for _, parent, route in active_routes:
             # Convert active routes to protocol frames
-            path_idx = i - parent.end_time
+            path_idx = i - route.start
             protocol[i].add(route.path[path_idx])
 
         for mod in mods:
@@ -351,3 +307,57 @@ def convert_to_protocol(ops: list[Op], mods: list[Module], routes: list[tuple[Op
         max_tick = max([op.end_time for op in ops])
 
     return protocol
+
+def get_best_route(parent: Op, child: Op, mods: list[Module], no_go_cells: set[Position], board_size: tuple[int, int] = (16, 8)) -> Route:
+    """Pick the best feasible dedicated exit->entrance pair by actual path length."""
+    src_tick = parent.end_time
+    dst_tick = child.start_time
+
+    available_exits = set(parent.module.exits) - parent.module.used_exits.get(src_tick, set())
+    available_entrances = set(child.module.entrances) - child.module.used_entrances.get(dst_tick, set())
+
+    if not available_exits and not available_entrances:
+        raise ValueError(
+            f"No available exits for parent {parent.id} at tick {src_tick} and no available entrances for child {child.id} at tick {dst_tick}."
+        )
+    if not available_exits:
+        raise ValueError(f"No available exits for parent {parent.id} at tick {src_tick}.")
+    if not available_entrances:
+        raise ValueError(f"No available entrances for child {child.id} at tick {dst_tick}.")
+
+    best_route: Route | None = None
+    best_len: int | None = None
+    best_manhattan: int | None = None
+
+    for src in available_exits:
+        for dst in available_entrances:
+            try:
+                path = path_find(
+                    src=src,
+                    dst=dst,
+                    no_go_cells=no_go_cells - {src} - {dst},
+                    board_size=board_size,
+                )
+            except RuntimeError:
+                #print(f"No path found from {src} to {dst} for routing from parent {parent.id} to child {child.id}.")
+                #route = Route(src, dst, [])
+                #route.print_route(no_go_cells=no_go_cells, modules=mods)
+                continue
+
+            path_len = len(path)
+            manhattan = src.manhattan_distance(dst)
+            if (
+                best_route is None
+                or path_len < best_len
+                or (path_len == best_len and manhattan < best_manhattan)
+            ):
+                best_route = Route(src, dst, path)
+                best_len = path_len
+                best_manhattan = manhattan
+
+    if best_route is None:
+        raise RuntimeError(
+            f"No feasible path between dedicated ports for parent {parent.id} and child {child.id}."
+        )
+
+    return best_route
