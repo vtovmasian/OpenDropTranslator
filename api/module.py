@@ -227,7 +227,7 @@ class MixModule(Module):
     """Represents a mixing operation."""
 
     load_time: int = 1
-    exec_time: int = 12
+    exec_time: int = 18
     stop_time: int = 3
     duration: int = load_time + exec_time + stop_time
 

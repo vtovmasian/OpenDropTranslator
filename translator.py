@@ -14,13 +14,13 @@ parser = argparse.ArgumentParser(
 parser.add_argument(
     "--input",
     type=str,
-    default="paper_graphs/whisk_1_1_1/87_256.result",
+    default="paper_graphs/whisk_1_0_0/70_256.result",
     help="Path to input dot file representing the operation graph.",
 )
 parser.add_argument(
     "--output",
     type=str,
-    default="protocol.json",
+    default="protocol_v3.json",
     help="Path to output file for OpenDrop instructions.",
 )
 parser.add_argument(

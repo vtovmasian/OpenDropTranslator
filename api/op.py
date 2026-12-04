@@ -3,7 +3,7 @@ from typing import Callable
 from networkx.drawing.nx_pydot import read_dot
 
 from api.util import Position, Type
-from api.module import Holder, Module
+from api.module import Holder, InputModule, MixModule, Module, OutputModule, WasteModule
 
 @dataclass(eq=True)
 class Op:  # OPERATION IN SCHEDULE
@@ -135,12 +135,12 @@ def load_ops_from_dot(filepath: str):
     for nid, attrs in op_graph.nodes(data=True):
         label = (attrs.get("label") or "").strip('"')
         if label == "mix":
-            op_dict[nid] = MixOp(nid, duration=16)
+            op_dict[nid] = MixOp(nid, duration=MixModule.duration)
             mixing_ops.append(nid)
-        elif label == "(0,1)":
-            op_dict[nid] = InputOp(nid, duration=6, input_type=Type.INPUT_0)
-        elif label == "(1,1)":
-            op_dict[nid] = InputOp(nid, duration=6, input_type=Type.INPUT_1)
+        elif label == "(0,1)" or label == "(0.0,1.0)":
+            op_dict[nid] = InputOp(nid, duration=InputModule.duration, input_type=Type.INPUT_0)
+        elif label == "(1,1)" or label == "(1.0,1.0)":
+            op_dict[nid] = InputOp(nid, duration=InputModule.duration, input_type=Type.INPUT_1)
         else:
             raise ValueError(f"Unknown operation label: {label}")
 
@@ -153,12 +153,12 @@ def load_ops_from_dot(filepath: str):
     for nid in mixing_ops:
         child_count = len(op_dict[nid].children)
         if child_count == 1:
-            waste_operation = WasteOp("waste_" + nid, duration=1)
+            waste_operation = WasteOp("waste_" + nid, duration=WasteModule.duration)
             op_dict[waste_operation.id] = waste_operation
             op_dict[nid].children.append(waste_operation)
             waste_operation.parents.append(op_dict[nid])
         elif child_count == 0:
-            output_operation = OutputOp("output_" + nid, duration=1)
+            output_operation = OutputOp("output_" + nid, duration=OutputModule.duration)
             op_dict[output_operation.id] = output_operation
             op_dict[nid].children.append(output_operation)
             output_operation.parents.append(op_dict[nid])
