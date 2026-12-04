@@ -1,4 +1,5 @@
 __pycache__/*
 *.pyc 
-*.json
+/*.json
 paper_graphs/*
+.vscode/*
